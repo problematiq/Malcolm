@@ -1,6 +1,7 @@
 # check=skip=InvalidDefaultArgInFrom
 # image versions are set in versions.env
 ARG OPENSEARCH_DASHBOARDS_IMAGE_TAG
+ARG NODE_IMAGE_TAG
 ARG GOSTATIC_IMAGE_TAG
 
 FROM ghcr.io/mmguero-dev/gostatic:${GOSTATIC_IMAGE_TAG} AS gostatic
@@ -8,11 +9,11 @@ FROM ghcr.io/mmguero-dev/gostatic:${GOSTATIC_IMAGE_TAG} AS gostatic
 FROM opensearchproject/opensearch-dashboards:${OPENSEARCH_DASHBOARDS_IMAGE_TAG} AS osd
 
 # Compile the custom plugins under dashboards/custom-plugins against OSD source
-#   at the same version as the image above (read from its package.json, so the
-#   FROM line stays the only place the version is set). A directory with an
+#   at the same version as the image above (read from its package.json, so
+#   versions.env stays the only place the version is set). A directory with an
 #   opensearch_dashboards.json is a plugin; one without is a shared library that
 #   gets compiled and copied into each plugin's node_modules.
-FROM node:22.23.0 AS plugin-builder
+FROM node:${NODE_IMAGE_TAG} AS plugin-builder
 
 RUN mkdir -p /build && chown node:node /build
 USER node
@@ -28,7 +29,7 @@ RUN set -eu; \
 WORKDIR /build/osd
 
 # Plugins must be compiled on the same Node major OSD runs on. Bump the
-#   node:<version> image above when this fails after an OSD bump.
+#   NODE_IMAGE_TAG in versions.env when this fails after an OSD bump.
 RUN set -eu; \
     have="$(node --version | tr -dc '0-9.')"; \
     want="$(cat .nvmrc 2>/dev/null | tr -dc '0-9.')"; \
