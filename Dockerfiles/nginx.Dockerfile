@@ -7,16 +7,28 @@ ARG JEKYLL_IMAGE_TAG
 ARG ALPINE_IMAGE_TAG
 
 ####################################################################################
-# first build documentation with jekyll
+# convert documentation PNG images to lossless WebP and rewrite references to them
+FROM alpine:${ALPINE_IMAGE_TAG} AS docimages
+
+RUN apk add --no-cache bash imagemagick imagemagick-webp sed
+
+ADD --chmod=644 README.md _config.yml /site/
+ADD _includes/ /site/_includes/
+ADD _layouts/ /site/_layouts/
+ADD docs/ /site/docs/
+
+RUN --mount=type=bind,source=shared/bin/docs-convert-images.sh,target=/usr/local/bin/docs-convert-images.sh,ro \
+    bash /usr/local/bin/docs-convert-images.sh /site
+
+####################################################################################
+# then build documentation with jekyll
 FROM ghcr.io/mmguero-dev/jekyll:${JEKYLL_IMAGE_TAG} AS docbuild
 
 ARG VCS_REVISION
 ENV VCS_REVISION=$VCS_REVISION
 
-ADD --chmod=644 README.md _config.yml Gemfile /site/
-ADD _includes/ /site/_includes/
-ADD _layouts/ /site/_layouts/
-ADD docs/ /site/docs/
+ADD --chmod=644 Gemfile /site/
+COPY --from=docimages /site/ /site/
 ADD --chmod=644 https://use.fontawesome.com/285a5794ed.js /site/_js/fontawesome_285a5794ed.js
 ADD --chmod=644 https://use.fontawesome.com/releases/v4.7.0/css/font-awesome-css.min.css /site/_css/font-awesome-css.min.css
 
