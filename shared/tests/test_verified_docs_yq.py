@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "scripts/install-verified-docs-yq.sh"
 DOCS_BUILD = ROOT / "scripts/documentation_build.sh"
 CHECKSUMS = ROOT / "shared/pins/binaries.sha256"
+VERSIONS_ENV = ROOT / "versions.env"
 PINNED_VERSION = re.search(
     r'^YQ_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$', INSTALLER.read_text(), re.MULTILINE
 ).group(1)
@@ -227,16 +228,20 @@ class TestVerifiedDocsYq(unittest.TestCase):
                     self.assertEqual(len(matches), 1)
                     self.assertRegex(matches[0], r"^[0-9a-fA-F]{64}$")
 
-        versions = {
-            version
-            for path in (ROOT / "Dockerfiles").glob("*.Dockerfile")
-            for version in re.findall(
-                r'^ENV YQ_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$',
-                path.read_text(),
-                re.MULTILINE,
-            )
-        }
-        self.assertEqual(versions, {PINNED_VERSION})
+        # the images get yq's version from versions.env, so it has to match the documentation
+        #   builder's, and no Dockerfile may set its own
+        central = re.search(r"^YQ_VERSION=(\S+)$", VERSIONS_ENV.read_text(), re.MULTILINE)
+        self.assertIsNotNone(central)
+        self.assertEqual(central.group(1), PINNED_VERSION)
+
+        for path in sorted((ROOT / "Dockerfiles").glob("*.Dockerfile")):
+            text = path.read_text()
+            if "YQ_VERSION" not in text:
+                continue
+            with self.subTest(dockerfile=path.name):
+                self.assertRegex(text, r"(?m)^ARG YQ_VERSION$")
+                self.assertRegex(text, r"(?m)^ENV YQ_VERSION=\$YQ_VERSION$")
+                self.assertNotRegex(text, r'(?m)^(?:ENV|ARG) YQ_VERSION="?[0-9]')
 
     def test_docs_builder_only_fetches_when_config_overrides_requested(self):
         source = DOCS_BUILD.read_text()
