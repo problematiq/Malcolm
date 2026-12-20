@@ -17,27 +17,29 @@ In short, Malcolm provides an easily deployable traffic analysis tool suite for 
 
 ## <a name="WhatsNew"></a>What's new
 
-* **Malcolm v26.12.1** – Merges the [upstream v26.12.1 release](https://github.com/idaholab/Malcolm/releases/tag/v26.12.1):
-    * **Configuration and installation overhaul** – `./scripts/configure` opens a graphical window where a desktop is available, with dialog-based and terminal interfaces that match it. Authentication setup is now part of the configuration (`./scripts/auth_setup` opens only that section), and client certificates are sent with `./scripts/transfer_certs`. The `--auth-…` arguments of `auth_setup` are gone; use a settings file instead (see [Configure authentication](docs/authsetup.md#AuthSetup)).
-    * **Reports plugin** – A new **Reports** plugin for OpenSearch Dashboards builds paginated PDF reports from saved visualizations (see [Reporting](docs/reporting.md#ReportingMalcolm)). It is compiled into the `dashboards` image.
-    * **Multi-architecture images** – Each image is published under one tag for both `amd64` and `arm64`, so the `-arm64` tags no longer exist.
-    * **Security fixes** – A race in the PCAP and Zeek log upload watchers that let an SFTP user change the owner of files in the `filebeat` container, gaps in nginx's handling of identity headers and Keycloak tokens, and `.env` files holding secrets are now mode 0600. Keycloak 26.8.3 and Arkime 6.9.3 fix many more.
-    * **Fixes** – Arkime fields are mapped as in Arkime's own index template, the network index field limit is 10,000, and the installer exits with an error when a step fails.
-    * **Component updates** – Logstash and Filebeat 9.6.0, evtx 0.17.0, yq 4.55.1, Alpine 3.25 (the PostgreSQL image stays on Alpine 3.24), and newer JA4+ and nfs2root Zeek packages. These are set in [`versions.env`](versions.env).
-* **Cont3xt and Parliament** – The Arkime container image can also run [Cont3xt](docs/arkime.md#ArkimeCont3xt) or [Parliament](docs/arkime.md#ArkimeParliament), selected by the argument passed to it in Docker or Kubernetes (see [Running Cont3xt and Parliament](docs/arkime.md#ArkimeAppsDeployment)). Malcolm's `docker-compose.yml` includes both, at `/cont3xt/` and `/parliament/`.
-* **Arkime configuration includes** – Set `ARKIME_INCLUDES` in `arkime.env` to have Arkime load additional settings on top of the `config.ini` Malcolm generates (see [Environment variable files](docs/malcolm-config.md#MalcolmConfigEnvVars)).
-* **Application versions in one place** – The versions of the applications and tools built into the container images are now set in [`versions.env`](versions.env) (see [Changing application versions](docs/development.md#BuildVersions)).
-* **Build errors are reported** – `./scripts/build.sh` now stops with an error when an image build fails or Docker Buildx is missing. The Arkime image build also fails if its IANA or Wireshark data files can't be downloaded (see [Building from source](docs/development.md#Build)).
+### Upgrade notes
+
+* **Arkime 7.0.0-rc2** – The Arkime image is now built from the [7.0.0-rc2](https://github.com/arkime/arkime/releases/tag/v7.0.0-rc2) release candidate, which is a prerelease. Malcolm upgrades an existing Arkime 6 database automatically the first time the new image starts, so **back up your OpenSearch data first** (see Arkime's [upgrade instructions](https://arkime.com/faq#how_do_i_upgrade_to_arkime_7)). Arkime 7 also changes some defaults that Malcolm doesn't override: every parser now loads (including `arp`), and unknown and corrupt packets are saved as sessions. Read Arkime's [release notes](https://github.com/arkime/arkime/releases/tag/v7.0.0-rc2) for the full list. If Malcolm uses a remote OpenSearch or Elasticsearch cluster, its account also needs access to the new `arkime_sids_v50` index (see [Permissions for Arkime 7](docs/opensearch-instances.md#OpenSearchArkimePermissions)).
 * **Local WISE settings stay out of images** – `arkime/etc/wise.ini`, which can hold API keys, is no longer copied into the Arkime image. Rebuild any image built from a configured checkout before sharing it.
 * **Passwords for remote data stores** – Passwords containing special characters such as `/`, `&` or `\` now work for Dashboards and Logstash. **Don't use double quotes (`"`)** in these passwords, as Malcolm doesn't handle them reliably (see [Authentication and authorization for remote data store clusters](docs/opensearch-instances.md#OpenSearchAuth)).
+
+### New and improved
+
+* **Cont3xt and Parliament** – The Arkime container image can also run [Cont3xt](docs/arkime.md#ArkimeCont3xt) or [Parliament](docs/arkime.md#ArkimeParliament), selected by the argument passed to it (see [Running Cont3xt and Parliament](docs/arkime.md#ArkimeAppsDeployment)). Malcolm's `docker-compose.yml` includes both, at `/cont3xt/` and `/parliament/`. The [Malcolm Helm chart](docs/kubernetes.md#Kubernetes) doesn't deploy them yet, so they aren't available in Kubernetes deployments.
+* **Arkime configuration includes** – Set `ARKIME_INCLUDES` in `arkime.env` to have Arkime load additional settings on top of the `config.ini` Malcolm generates (see [Environment variable files](docs/malcolm-config.md#MalcolmConfigEnvVars)).
 * **Remote clusters with dedicated nodes** – Index shard settings now count only data nodes, so dedicated cluster manager and coordinating nodes no longer leave new indices with unassigned shards (see [OpenSearch and Elasticsearch instances](docs/opensearch-instances.md#OpenSearchInstance)).
 * **OpenSearch security setup on Kubernetes** – The setup script now connects to OpenSearch over `localhost`, so it no longer depends on the pod already being ready.
+
+### Building from source
+
+* **Application versions in one place** – The versions of the applications and tools built into the container images are now set in [`versions.env`](versions.env) (see [Changing application versions](docs/development.md#BuildVersions)).
+* **Build errors are reported** – `./scripts/build.sh` now stops with an error when an image build fails or Docker Buildx is missing. The Arkime image build also fails if its IANA or Wireshark data files can't be downloaded (see [Building from source](docs/development.md#Build)).
 * **Building without credentials** – `./scripts/build.sh` no longer needs a GitHub token or a MaxMind license key. Without MaxMind credentials, the images are built without the GeoIP databases (see [Building from source](docs/development.md#Build)).
 * **Image build fixes** – The PostgreSQL and Zeek images build again after changes upstream.
 
 ## Documentation
 
-See the [**Malcolm documentation**](docs/README.md).
+See the [**Malcolm documentation**](docs/README.md). To get Malcolm running, start with the [quick start](docs/quickstart.md#QuickStart). To contribute, see the [contributor guide](docs/contributing-guide.md), and to report a security vulnerability, see the [security policy](SECURITY.md).
 
 ## Share your feedback
 
