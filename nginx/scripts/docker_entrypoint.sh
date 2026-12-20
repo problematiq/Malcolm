@@ -53,6 +53,22 @@ NGINX_HTADMIN_UPSTREAM_CONF=${NGINX_CONF_DIR}/nginx_htadmin_upstream.conf
 NGINX_ARKIME_WISE_LINK=${NGINX_CONF_DIR}/nginx_arkime_wise_rt.conf
 NGINX_ARKIME_WISE_CONF=${NGINX_CONF_DIR}/nginx_arkime_wise.conf
 
+# "include" file for /cont3xt endpoint location
+NGINX_CONT3XT_LOCATION_LINK=${NGINX_CONF_DIR}/nginx_cont3xt_location_rt.conf
+NGINX_CONT3XT_LOCATION_CONF=${NGINX_CONF_DIR}/nginx_cont3xt_location.conf
+
+# "include" file for Cont3xt upstream
+NGINX_CONT3XT_UPSTREAM_LINK=${NGINX_CONF_DIR}/nginx_cont3xt_upstream_rt.conf
+NGINX_CONT3XT_UPSTREAM_CONF=${NGINX_CONF_DIR}/nginx_cont3xt_upstream.conf
+
+# "include" file for /parliament endpoint location
+NGINX_PARLIAMENT_LOCATION_LINK=${NGINX_CONF_DIR}/nginx_parliament_location_rt.conf
+NGINX_PARLIAMENT_LOCATION_CONF=${NGINX_CONF_DIR}/nginx_parliament_location.conf
+
+# "include" file for Parliament upstream
+NGINX_PARLIAMENT_UPSTREAM_LINK=${NGINX_CONF_DIR}/nginx_parliament_upstream_rt.conf
+NGINX_PARLIAMENT_UPSTREAM_CONF=${NGINX_CONF_DIR}/nginx_parliament_upstream.conf
+
 # "include" file for auth_ldap, prompt, and "auth_ldap_servers" name
 NGINX_LDAP_AUTH_CONF=${NGINX_CONF_DIR}/nginx_auth_ldap.conf
 
@@ -258,16 +274,22 @@ fi
 
 # Cont3xt and Parliament are only proxied if their containers exist: NGINX will not
 #   start with an upstream host that does not resolve
-for ARKIME_APP in cont3xt parliament; do
-  if getent hosts "${ARKIME_APP}" >/dev/null 2>&1; then
-    ln -sf "${NGINX_CONF_DIR}/nginx_${ARKIME_APP}_upstream.conf" "${NGINX_CONF_DIR}/nginx_${ARKIME_APP}_upstream_rt.conf"
-    ln -sf "${NGINX_CONF_DIR}/nginx_${ARKIME_APP}_location.conf" "${NGINX_CONF_DIR}/nginx_${ARKIME_APP}_location_rt.conf"
-  else
-    echo "Host \"${ARKIME_APP}\" not found, not proxying /${ARKIME_APP}" >&2
-    ln -sf "$NGINX_BLANK_CONF" "${NGINX_CONF_DIR}/nginx_${ARKIME_APP}_upstream_rt.conf"
-    ln -sf "$NGINX_BLANK_CONF" "${NGINX_CONF_DIR}/nginx_${ARKIME_APP}_location_rt.conf"
-  fi
-done
+if getent hosts cont3xt >/dev/null 2>&1; then
+  ln -sf "$NGINX_CONT3XT_UPSTREAM_CONF" "$NGINX_CONT3XT_UPSTREAM_LINK"
+  ln -sf "$NGINX_CONT3XT_LOCATION_CONF" "$NGINX_CONT3XT_LOCATION_LINK"
+else
+  echo 'Host "cont3xt" not found, not proxying /cont3xt' >&2
+  ln -sf "$NGINX_BLANK_CONF" "$NGINX_CONT3XT_UPSTREAM_LINK"
+  ln -sf "$NGINX_BLANK_CONF" "$NGINX_CONT3XT_LOCATION_LINK"
+fi
+if getent hosts parliament >/dev/null 2>&1; then
+  ln -sf "$NGINX_PARLIAMENT_UPSTREAM_CONF" "$NGINX_PARLIAMENT_UPSTREAM_LINK"
+  ln -sf "$NGINX_PARLIAMENT_LOCATION_CONF" "$NGINX_PARLIAMENT_LOCATION_LINK"
+else
+  echo 'Host "parliament" not found, not proxying /parliament' >&2
+  ln -sf "$NGINX_BLANK_CONF" "$NGINX_PARLIAMENT_UPSTREAM_LINK"
+  ln -sf "$NGINX_BLANK_CONF" "$NGINX_PARLIAMENT_LOCATION_LINK"
+fi
 
 if [[ "${NETBOX_MODE:-local}" == "local" ]]; then
   # /netbox location points to embedded netbox container
