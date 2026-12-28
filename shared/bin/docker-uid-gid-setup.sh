@@ -90,12 +90,39 @@ fi
 # change user/group ownership of any other files/directories belonging to the original IDs
 #   -h (POSIX; supported by coreutils and busybox) changes a symlink itself rather than its
 #   target, since find matched the link's ownership, not the target's
+#   The "-exec ... {} +" form hands chown many paths per invocation; "-exec ... {} \;" forks one
+#   chown process per file, which on a volume holding hundreds of thousands of files (Zeek's
+#   logs, extracted files and processed PCAP) takes minutes to hours.
 if [[ -n ${PUID} ]] && [[ "${PUID}" != "${DEFAULT_UID}" ]]; then
-  find / -path /sys -prune -o -path /proc -prune -o -user ${DEFAULT_UID} -exec chown -h -f ${PUID} "{}" \; 2>/dev/null
+  find / -path /sys -prune -o -path /proc -prune -o -user ${DEFAULT_UID} -exec chown -h -f ${PUID} {} + 2>/dev/null
 fi
 if [[ -n ${PGID} ]] && [[ "${PGID}" != "${DEFAULT_GID}" ]]; then
-  find / -path /sys -prune -o -path /proc -prune -o -group ${DEFAULT_GID} -exec chown -h -f :${PGID} "{}" \; 2>/dev/null
+  find / -path /sys -prune -o -path /proc -prune -o -group ${DEFAULT_GID} -exec chown -h -f :${PGID} {} + 2>/dev/null
 fi
+
+# chown_mismatched <path>: recursively make <path> owned by PUID/PGID (whichever are set), changing
+#   only the entries that aren't already owned that way. These directories sit on persistent volumes
+#   that already hold their data on every start after the first (Zeek's extracted files and processed
+#   PCAP can be millions of files on network storage), and in that case a blanket "chown -R" rewrites
+#   every inode, one round trip each, for no change. find only has to read them, and chown then runs
+#   on batches of the few entries (usually none) that really differ.
+chown_mismatched() {
+  local TARGET="$1" OWNER
+  local -a MISMATCH
+  if [[ -n ${PUID} ]] && [[ -n ${PGID} ]]; then
+    MISMATCH=( \( ! -user "${PUID}" -o ! -group "${PGID}" \) )
+    OWNER="${PUID}:${PGID}"
+  elif [[ -n ${PUID} ]]; then
+    MISMATCH=( ! -user "${PUID}" )
+    OWNER="${PUID}"
+  elif [[ -n ${PGID} ]]; then
+    MISMATCH=( ! -group "${PGID}" )
+    OWNER=":${PGID}"
+  else
+    return 0
+  fi
+  find "${TARGET}" "${MISMATCH[@]}" -exec chown -h -f "${OWNER}" {} + 2>/dev/null
+}
 
 # If there are subdirectories that need to be created that are explicitly specified, make them here. format of $PUSER_MKDIR is:
 #   required_path:subdirectory_to_mkdir,subdirectory_to_mkdir,subdirectory_to_mkdir
@@ -106,15 +133,25 @@ fi
 #   For the entry: /data/zeek-logs:current,upload,extract_files/quarantined,extract_files/preserved
 #   If /data/zeek-logs exists, will mkdir -p /data/zeek-logs /data/zeek-logs/upload /data/zeek-logs/extract_files/quarantined /data/zeek-logs/extract_files/preserved
 if [[ -n ${PUSER_MKDIR} ]]; then
+  declare -A MKDIR_CHOWNED
   IFS=';' read -ra ENTITIES <<< "${PUSER_MKDIR}"
   for ENTITY in "${ENTITIES[@]}"; do
     REQ_DIR="$(echo "${ENTITY}" | cut -d: -f1)"
     if [[ -n ${REQ_DIR} ]] && [[ -d "${REQ_DIR}" ]]; then
       IFS=',' read -ra MKDIR_DIRS <<< "$(echo "${ENTITY}" | cut -d: -f2-)"
+      MKDIR_TOPS=()
       for NEW_DIR in "${MKDIR_DIRS[@]}"; do
+        [[ -n ${NEW_DIR#/} ]] || continue
         mkdir -p "${REQ_DIR}"/"${NEW_DIR}" 2>/dev/null
-        [[ -n ${PUID} ]] && chown -R -h -f ${PUID} "${REQ_DIR}$(echo /"${NEW_DIR}" | awk -F/ '{print FS $2}')" 2>/dev/null
-        [[ -n ${PGID} ]] && chown -R -h -f :${PGID} "${REQ_DIR}$(echo /"${NEW_DIR}" | awk -F/ '{print FS $2}')" 2>/dev/null
+        # ownership is applied to the first path component of each entry (so "extract_files/filescan"
+        #   covers all of "extract_files"), once per component no matter how many entries share it
+        MKDIR_TOP="${NEW_DIR#/}"
+        MKDIR_TOPS+=("${REQ_DIR}/${MKDIR_TOP%%/*}")
+      done
+      for MKDIR_TOP in "${MKDIR_TOPS[@]}"; do
+        [[ -z ${MKDIR_CHOWNED["${MKDIR_TOP}"]} ]] || continue
+        MKDIR_CHOWNED["${MKDIR_TOP}"]=1
+        chown_mismatched "${MKDIR_TOP}"
       done
     fi
   done
