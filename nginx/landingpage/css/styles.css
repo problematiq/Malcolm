@@ -10842,6 +10842,21 @@ textarea.form-control-lg {
 .features-icons .features-icons-item .features-icons-icon i {
   font-size: 4.5rem;
 }
+/* an icon glyph that stands in for an <img> in a row of image tiles: same
+   footprint as the 35%-wide square images, so the headings line up */
+.features-icons .features-icons-item .features-icons-icon.features-icons-icon-inline {
+  height: auto;
+  width: 35%;
+  aspect-ratio: 1;
+}
+.features-icons .features-icons-item:has(.features-icons-icon-inline) {
+  container-type: inline-size;
+}
+.features-icons .features-icons-item .features-icons-icon-inline i {
+  font-size: 4.5rem;
+  font-size: 35cqw;
+  line-height: 1;
+}
 
 header.masthead {
   position: relative;
