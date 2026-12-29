@@ -6,6 +6,7 @@
     - [Help](#ArkimeHelp)
     - [Sessions](#ArkimeSessions)
         + [PCAP Export](#ArkimePCAPExport)
+        + [Packet dissection with tshark](#ArkimeTshark)
     - [SPIView](#ArkimeSPIView)
     - [SPIGraph](#ArkimeSPIGraph)
     - [Connections](#ArkimeConnections)
@@ -86,6 +87,10 @@ See also Arkime's usage documentation for more information on the [Sessions view
 Clicking the down arrow **▼** icon to the far right of the search bar presents a list of actions including **PCAP Export** (see Arkime's [sessions help](https://localhost/arkime/help#sessions) for information on the other actions).  When full PCAP sessions are displayed, the **PCAP Export** feature allows users to create a new PCAP file from the matching Arkime sessions, including controls for which sessions are included (open items, visible items, or all matching items) and whether or not to include linked segments. Click **Export PCAP** button to generate the PCAP, after which users will be presented with a browser download dialog to save or open the file. Note that depending on the scope of the filters specified this might take a long time (or, possibly even time out).
 
 ![Export PCAP](./images/screenshots/arkime_export_pcap.png)
+
+### <a name="ArkimeTshark"></a>Packet dissection with tshark
+
+Arkime 7's viewer can run [tshark](https://www.wireshark.org/docs/man-pages/tshark.html) on a session's packets to show them dissected, in the session's **tshark** tab. Malcolm's Arkime image includes the `tshark-arkime` package that the Arkime project builds from the latest [Wireshark](https://www.wireshark.org/) release, installed at `/opt/arkime/bin/tshark`, which is the first place the viewer looks. Its version is set by `TSHARK_VERSION` in [`versions.env`](../versions.env) and verified against a checksum when the image is built. The viewer applies its own minimum versions each time it starts, and which tshark it settled on, or why it skipped one, is shown to Arkime administrators on its [Help](#ArkimeHelp) page. The viewer's `tsharkPath`, `tsharkMaxPackets`, `tsharkTimeoutMs` and related settings can be changed in Arkime's configuration.
 
 ## <a name="ArkimeSPIView"></a>SPIView
 

@@ -50,6 +50,17 @@ ARG JQ_VERSION
 ENV JQ_VERSION=$JQ_VERSION
 ENV JQ_URL="https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-"
 
+# Arkime 7's viewer runs tshark to dissect a session's packets (the session "tshark" tab). It looks for
+# /opt/arkime/bin/tshark first, then /usr/bin/tshark, and skips a version older than its minimums (4.4.19,
+# 4.6.4 and 5.0.0 for those release series; it has no maximum). Debian 13's own tshark is 4.4.19, so this
+# installs the tshark-arkime package that Arkime builds from the newest Wireshark release, which keeps
+# everything under /opt/arkime (bin/tshark, lib/ and share/wireshark/) and needs only Debian's runtime
+# libraries. It is published on the rolling "last-commit7" pre-release, so the file is pinned by checksum.
+# Its libraries carry full debug info (libwireshark alone is nearly 300MB), which is stripped at install.
+ARG TSHARK_VERSION
+ENV TSHARK_VERSION=$TSHARK_VERSION
+ENV TSHARK_DEB_URL="https://github.com/arkime/arkime/releases/download/last-commit7/tshark-arkime_${TSHARK_VERSION}-1.debian13_XXX.deb"
+
 ENV ARKIME_LOCALELASTICSEARCH=no
 ENV ARKIME_INET=yes
 
@@ -164,13 +175,19 @@ RUN --mount=type=bind,source=shared/bin/install-verified-binary.sh,target=/usr/l
       sh /usr/local/share/install-verified-binary.sh ./arkime.deb "$(echo "${ARKIME_DEB_URL}" | sed "s/XXX/{arch}/g")" "arkime_${ARKIME_VERSION}-1.debian13_{arch}.deb" && \
       dpkg -i /tmp/arkime.deb && \
       rm -f ${ARKIME_DIR}/etc/*.systemd.service ${ARKIME_DIR}/etc/cont3xt.ini ${ARKIME_DIR}/etc/parliament.ini && \
+      sh /usr/local/share/install-verified-binary.sh ./tshark-arkime.deb "$(echo "${TSHARK_DEB_URL}" | sed "s/XXX/{arch}/g")" "tshark-arkime_${TSHARK_VERSION}-1.debian13_{arch}.deb" && \
+      apt-get install -q -y --no-install-recommends ./tshark-arkime.deb && \
+      rm -f ./tshark-arkime.deb && \
+      apt-get install -q -y --no-install-recommends binutils && \
+      find "${ARKIME_DIR}/bin" "${ARKIME_DIR}/lib" -type f \( -name tshark -o -name '*.so*' \) -exec strip --strip-unneeded {} + && \
+      "${ARKIME_DIR}/bin/tshark" --version | head -n 1 | tee /dev/stderr | grep -q "${TSHARK_VERSION}" && \
     mkdir -p "${ARKIME_DIR}"/plugins "${ARKIME_DIR}"/rules && \
       sh /usr/local/share/install-verified-binary.sh "${ARKIME_DIR}/plugins/ja4plus.${DEBARCH}.so" "$(echo "${ARKIME_JA4_SO_URL}" | sed "s/XXX/{arch}/g")" "ja4plus_${ARKIME_VERSION}_linux_{arch}.so" && \
     python3 -m pip install --break-system-packages --no-compile --no-cache-dir -r /usr/local/src/requirements.txt && \
     ln -sfr $ARKIME_DIR/bin/npm /usr/local/bin/npm && \
       ln -sfr $ARKIME_DIR/bin/node /usr/local/bin/node && \
       ln -sfr $ARKIME_DIR/bin/npx /usr/local/bin/npx && \
-    apt-get -q -y --purge remove libtool python3-setuptools python3-wheel gcc cpp && \
+    apt-get -q -y --purge remove binutils libtool python3-setuptools python3-wheel gcc cpp && \
       apt-get -q -y autoremove && \
       apt-get clean && \
       rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
