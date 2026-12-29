@@ -215,14 +215,14 @@ Parliament starts out with no clusters. To add the local Malcolm instance, enabl
 * **URL:** the address analysts use to reach Arkime (e.g., `https://localhost/arkime`)
 * **Local URL:** `https://arkime:8005/arkime`, the address Parliament polls from inside Malcolm (use `http` if `ARKIME_SSL` is `false`)
 
-Creating and changing groups and clusters requires Parliament administrator rights, held by the Malcolm administrator account (`MALCOLM_USERNAME`) or, with [role-based access control](authsetup.md#AuthKeycloakRBAC), by users with `ROLE_ARKIME_ADMIN`.
+Creating and changing groups and clusters requires Parliament administrator rights, held by the Malcolm administrator account (`MALCOLM_USERNAME`) or, with [role-based access control](authsetup.md#AuthKeycloakRBAC), by users with `ROLE_PARLIAMENT_ADMIN`, `ROLE_ARKIME_ADMIN` or `ROLE_ADMIN`.
 
 ## <a name="ArkimeAppsDeployment"></a>Running Cont3xt and Parliament
 
 Cont3xt and Parliament run from the same container image as Arkime, selected by the argument passed to it (`cont3xt` or `parliament`). Malcolm's `docker-compose.yml` defines a service for each in the `malcolm` run profile; they are not part of the `hedgehog` profile. In Kubernetes, pass the argument with `args` rather than `command`, which would bypass the image's entrypoint.
 
 * Both share Arkime's user database, and wait for the Arkime service to initialize it before starting.
-* Anyone permitted to access Arkime can also access Cont3xt and Parliament.
+* Without [role-based access control](authsetup.md#AuthKeycloakRBAC), anyone permitted to access Arkime can also access Cont3xt and Parliament. With it, each app needs its own role (`ROLE_CONT3XT_ACCESS` or `ROLE_CONT3XT_ADMIN`, `ROLE_PARLIAMENT_ACCESS` or `ROLE_PARLIAMENT_ADMIN`) or `ROLE_ARKIME_ADMIN` or `ROLE_ADMIN`.
 * Each generates its configuration file (`/opt/arkime/etc/cont3xt.ini` or `parliament.ini`) from the [Arkime environment variables](malcolm-config.md#MalcolmConfigEnvVars); a file mounted at that path is used instead.
 * `ARKIME_PASSWORD_SECRET` must be the same for all of the Arkime containers.
 * Neither is available when Malcolm is in [read-only mode](running.md#ReadOnlyUI).

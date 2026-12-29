@@ -126,8 +126,23 @@ local path_role_envs = {
         "ROLE_READ_WRITE_ACCESS"
     }},
 
+    -- Cont3xt and Parliament: each needs its own role (or an administrator role), so being
+    --   allowed into Arkime doesn't by itself grant them
+    { pattern = "^/cont3xt", roles = {
+        "ROLE_ADMIN",
+        "ROLE_ARKIME_ADMIN",
+        "ROLE_CONT3XT_ADMIN",
+        "ROLE_CONT3XT_ACCESS"
+    }},
+    { pattern = "^/parliament", roles = {
+        "ROLE_ADMIN",
+        "ROLE_ARKIME_ADMIN",
+        "ROLE_PARLIAMENT_ADMIN",
+        "ROLE_PARLIAMENT_ACCESS"
+    }},
+
     -- Arkime & related paths
-    { pattern = "^/(arkime|iddash2ark|cont3xt|parliament)", roles = {
+    { pattern = "^/(arkime|iddash2ark)", roles = {
         "ROLE_ADMIN",
         "ROLE_ARKIME_ADMIN",
         "ROLE_ARKIME_HUNT_ACCESS",
