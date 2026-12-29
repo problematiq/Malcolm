@@ -107,6 +107,7 @@ EOF
 
         # process STIX/MISP/Mandiant/Google inputs by converting them to Zeek intel format
         if ( (( ${#THREAT_JSON_FILES[@]} )) || [[ -r ./STIX/.stix_input.txt ]] || [[ -r ./STIX/taxii.yaml ]] || [[ -r ./MISP/.misp_input.txt ]] || [[ -r ./MISP/misp.yaml ]] || [[ -r ./Google/google.yaml ]] || [[ -r ./Mandiant/mandiant.yaml ]] ) && [[ -x "${THREAT_FEED_TO_ZEEK_SCRIPT}" ]]; then
+            THREAT_FEED_START=${SECONDS}
             "${THREAT_FEED_TO_ZEEK_SCRIPT}" \
                 --ssl-verify "${ZEEK_INTEL_FEED_SSL_CERTIFICATE_VERIFICATION}" \
                 --since "${ZEEK_INTEL_FEED_SINCE}" \
@@ -120,7 +121,9 @@ EOF
                     ./MISP/misp.yaml \
                     ./Google/google.yaml \
                     ./Mandiant/mandiant.yaml
-            if [[ $? -eq 0 ]]; then
+            THREAT_FEED_RC=$?
+            echo "[startup-timing] $(basename "${BASH_SOURCE[0]}"): threat feed retrieval took $(( SECONDS - THREAT_FEED_START ))s (exit ${THREAT_FEED_RC})" >&2
+            if [[ ${THREAT_FEED_RC} -eq 0 ]]; then
                 rm -f ./.threat_autogen.zeek.old
                 mv --backup=simple --suffix=.old ./.threat_autogen.zeek."${INSTANCE_UID}" ./.threat_autogen.zeek
             fi
