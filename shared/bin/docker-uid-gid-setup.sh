@@ -13,6 +13,19 @@ fi
 
 set -e
 
+# startup_phase <label>: report how long the phase since the previous call took (SECONDS counts from
+#   the start of this script). Phases under STARTUP_TIMING_MIN_SEC (default 2) are only reported
+#   if STARTUP_TIMING=true, so a normal start stays quiet but a slow phase always shows up in the
+#   container's log. (An if, not &&, so a quiet phase never returns non-zero under set -e.)
+STARTUP_PHASE_START=${SECONDS}
+startup_phase() {
+  local ELAPSED=$(( SECONDS - STARTUP_PHASE_START ))
+  STARTUP_PHASE_START=${SECONDS}
+  if [[ "${STARTUP_TIMING:-false}" == "true" ]] || (( ELAPSED >= ${STARTUP_TIMING_MIN_SEC:-2} )); then
+    echo "[startup-timing] $(basename "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}"): $1 took ${ELAPSED}s" >&2
+  fi
+}
+
 unset ENTRYPOINT_CMD
 unset ENTRYPOINT_ARGS
 [ "$#" -ge 1 ] && ENTRYPOINT_CMD="$1" && [ "$#" -gt 1 ] && shift 1 && ENTRYPOINT_ARGS=( "$@" )
@@ -77,15 +90,52 @@ if [[ -n ${CONFIG_MAP_DIR} ]] && command -v rsync >/dev/null 2>&1; then
   done < <(echo "${CONFIG_MAP_DIR}" | tr ';' '\n') # loop over ';' separated CONFIG_MAP_DIR values
 fi # check for CONFIG_MAP_DIR and rsync
 
+startup_phase "usermod/groupmod and CONFIG_MAP_DIR copy"
+
 set +e
 
+# chown_mismatched <path> [uid] [gid]: recursively make <path> owned by uid/gid (defaulting to
+#   PUID/PGID, whichever are set), changing only the entries that aren't already owned that way.
+#   These directories sit on persistent volumes that already hold their data on every start after
+#   the first (Zeek's extracted files and processed PCAP can be millions of files on network
+#   storage), and in that case a blanket "chown -R" rewrites every inode, one round trip each, for
+#   no change. find only has to read them, and chown then runs on batches of the few entries
+#   (usually none) that really differ.
+chown_mismatched() {
+  local TARGET="$1" OWNER
+  local WANT_UID="${2-${PUID}}" WANT_GID="${3-${PGID}}"
+  local -a MISMATCH
+  if [[ -n ${WANT_UID} ]] && [[ -n ${WANT_GID} ]]; then
+    MISMATCH=( \( ! -user "${WANT_UID}" -o ! -group "${WANT_GID}" \) )
+    OWNER="${WANT_UID}:${WANT_GID}"
+  elif [[ -n ${WANT_UID} ]]; then
+    MISMATCH=( ! -user "${WANT_UID}" )
+    OWNER="${WANT_UID}"
+  elif [[ -n ${WANT_GID} ]]; then
+    MISMATCH=( ! -group "${WANT_GID}" )
+    OWNER=":${WANT_GID}"
+  else
+    return 0
+  fi
+  find "${TARGET}" "${MISMATCH[@]}" -exec chown -h -f "${OWNER}" {} + 2>/dev/null
+}
+
 # if there are semicolon-separated PUSER_CHOWN entries explicitly specified, chown them first
+#   (to PUSER:PGROUP, whose numeric IDs were set by usermod/groupmod above)
 if [[ -n ${PUSER_CHOWN} ]]; then
+  CHOWN_UID="$(id -u "${PUSER}" 2>/dev/null)"
+  CHOWN_GID="$(id -g "${PUSER}" 2>/dev/null)"
   IFS=';' read -ra ENTITIES <<< "${PUSER_CHOWN}"
   for ENTITY in "${ENTITIES[@]}"; do
-    chown -R -h ${PUSER}:${PGROUP} "${ENTITY}" 2>/dev/null
+    [[ -n ${ENTITY} ]] || continue
+    if [[ -n ${CHOWN_UID} ]] && [[ -n ${CHOWN_GID} ]]; then
+      chown_mismatched "${ENTITY}" "${CHOWN_UID}" "${CHOWN_GID}"
+    else
+      chown -R -h ${PUSER}:${PGROUP} "${ENTITY}" 2>/dev/null
+    fi
   done
 fi
+startup_phase "PUSER_CHOWN (${PUSER_CHOWN:-unset})"
 
 # change user/group ownership of any other files/directories belonging to the original IDs
 #   -h (POSIX; supported by coreutils and busybox) changes a symlink itself rather than its
@@ -99,30 +149,7 @@ fi
 if [[ -n ${PGID} ]] && [[ "${PGID}" != "${DEFAULT_GID}" ]]; then
   find / -path /sys -prune -o -path /proc -prune -o -group ${DEFAULT_GID} -exec chown -h -f :${PGID} {} + 2>/dev/null
 fi
-
-# chown_mismatched <path>: recursively make <path> owned by PUID/PGID (whichever are set), changing
-#   only the entries that aren't already owned that way. These directories sit on persistent volumes
-#   that already hold their data on every start after the first (Zeek's extracted files and processed
-#   PCAP can be millions of files on network storage), and in that case a blanket "chown -R" rewrites
-#   every inode, one round trip each, for no change. find only has to read them, and chown then runs
-#   on batches of the few entries (usually none) that really differ.
-chown_mismatched() {
-  local TARGET="$1" OWNER
-  local -a MISMATCH
-  if [[ -n ${PUID} ]] && [[ -n ${PGID} ]]; then
-    MISMATCH=( \( ! -user "${PUID}" -o ! -group "${PGID}" \) )
-    OWNER="${PUID}:${PGID}"
-  elif [[ -n ${PUID} ]]; then
-    MISMATCH=( ! -user "${PUID}" )
-    OWNER="${PUID}"
-  elif [[ -n ${PGID} ]]; then
-    MISMATCH=( ! -group "${PGID}" )
-    OWNER=":${PGID}"
-  else
-    return 0
-  fi
-  find "${TARGET}" "${MISMATCH[@]}" -exec chown -h -f "${OWNER}" {} + 2>/dev/null
-}
+startup_phase "chown of files owned by the original UID/GID (find /)"
 
 # If there are subdirectories that need to be created that are explicitly specified, make them here. format of $PUSER_MKDIR is:
 #   required_path:subdirectory_to_mkdir,subdirectory_to_mkdir,subdirectory_to_mkdir
@@ -156,6 +183,7 @@ if [[ -n ${PUSER_MKDIR} ]]; then
     fi
   done
 fi
+startup_phase "PUSER_MKDIR (${PUSER_MKDIR:-unset})"
 
 # If there are files that need to be copied that are explicitly specified, copy them here. format of $PUSER_COPY is:
 #   source_path:destination_path
@@ -180,6 +208,7 @@ if [[ -n ${PUSER_COPY} ]]; then
     fi
   done
 fi
+startup_phase "PUSER_COPY (${PUSER_COPY:-unset})"
 
 # if there is a trusted CA file or directory specified and openssl is available, handle it
 if [[ -n ${PUSER_CA_TRUST} ]] && command -v openssl >/dev/null 2>&1; then
@@ -235,6 +264,7 @@ if [[ -n ${PUSER_CA_TRUST} ]] && command -v openssl >/dev/null 2>&1; then
   command -v update-ca-certificates >/dev/null 2>&1 && update-ca-certificates >/dev/null 2>&1
   command -v update-ca-trust >/dev/null 2>&1 && update-ca-trust extract >/dev/null 2>&1
 fi
+startup_phase "PUSER_CA_TRUST"
 
 # determine if we are now dropping privileges to exec ENTRYPOINT_CMD
 if [[ "$PUSER_PRIV_DROP" == "true" ]]; then
@@ -320,6 +350,11 @@ else
   ENTRYPOINT_ARGS_QUOTED=""
 fi
 INNER_CMD="${INNER_CMD//__ENTRYPOINT_ARGS_PLACEHOLDER__/${ENTRYPOINT_ARGS_QUOTED}}"
+
+# total time spent here before handing off to the real entrypoint
+if [[ "${STARTUP_TIMING:-false}" == "true" ]] || (( SECONDS >= ${STARTUP_TIMING_MIN_SEC:-2} )); then
+  echo "[startup-timing] $(basename "${BASH_SOURCE[0]}"): total before starting ${ENTRYPOINT_CMD:-the command} was ${SECONDS}s" >&2
+fi
 
 # Some images (notably Alpine's busybox multi-call binary) provide a
 #   `setpriv` that only implements --dump/--nnp/--inh-caps/--ambient-caps --

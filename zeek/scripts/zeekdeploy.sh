@@ -35,6 +35,15 @@ if ! (type "$REALPATH" && type "$DIRNAME") > /dev/null; then
 fi
 export SCRIPT_PATH="$($DIRNAME $($REALPATH -e "${BASH_SOURCE[0]}"))"
 
+# phase_log <label>: print how long the phase since the previous call took, and the total so far
+#   (SECONDS counts from the start of this script), so a slow start shows where the time went
+PHASE_START=${SECONDS}
+phase_log() {
+  local NOW=${SECONDS}
+  echo "[startup-timing] zeekdeploy.sh: $1 took $(( NOW - PHASE_START ))s (${NOW}s since start)" >&2
+  PHASE_START=${NOW}
+}
+
 # source configuration variables file if provided
 [[ -n "$1" ]] && source "$1"
 
@@ -151,6 +160,7 @@ mkdir -p "$INTEL_DIR"/STIX "$INTEL_DIR"/MISP "$INTEL_DIR"/Google "$INTEL_DIR"/Ma
   [[ "$ZEEK_INTEL_REFRESH_ON_DEPLOY" == "true" ]] && \
   "$ZEEK_INSTALL_PATH"/bin/zeek_intel_setup.sh /bin/true
 INTEL_UPDATE_TIME_PREV=0
+phase_log "preparing directories and intel refresh (ZEEK_INTEL_REFRESH_ON_DEPLOY=${ZEEK_INTEL_REFRESH_ON_DEPLOY})"
 
 # make sure "custom" directory exists, even if empty
 [[ -n "$ZEEK_CUSTOM_PATH" ]] && CUSTOM_DIR="$ZEEK_CUSTOM_PATH" || CUSTOM_DIR=/opt/sensor/sensor_ctl/zeek/custom
@@ -366,6 +376,7 @@ for NET in ${ZEEK_LOCAL_NETS//,/ }; do
 done
 
 popd >/dev/null 2>&1
+phase_log "writing zeekctl.cfg, node.cfg and networks.cfg"
 
 pushd "$ZEEK_LOG_PATH" >/dev/null 2>&1
 
@@ -400,8 +411,10 @@ trap finish EXIT
 # execute zeekctl
 echo "Running via \"$ZEEK_CTL\" ($ZEEK_PROCS processes) ..." >&2
 "$ZEEK_CTL" deploy
+phase_log "zeekctl deploy"
 
 for (( i=1; i <= 30; i++)); do sleep 1; done
+phase_log "fixed 30s wait after deploy"
 
 # If the initial deploy left state.db desynced a second deploy re-registers the
 # running workers without restarting them, fixing zeekctl status for the health loop.
@@ -410,8 +423,10 @@ ACTUAL_PROCS=$(pidof zeek 2>/dev/null | wc -w)
 if (( ACTUAL_PROCS >= ZEEK_PROCS && RUNNING_AFTER_DEPLOY < ZEEK_PROCS )); then
   echo "zeekctl state desync detected ($RUNNING_AFTER_DEPLOY reported vs $ACTUAL_PROCS actual), redeploying to resync..." >&2
   "$ZEEK_CTL" deploy
+  phase_log "zeekctl resync deploy"
   for (( i=1; i <= 10; i++)); do sleep 1; done
 fi
+echo "[startup-timing] zeekdeploy.sh: $(pidof zeek 2>/dev/null | wc -w) zeek processes running, ready after ${SECONDS}s" >&2
 
 # keep track of intel updates in order to reload when they occur
 INTEL_UPDATE_TIME="$(stat -c %Y "$INTEL_DIR"/__load__.zeek 2>/dev/null || echo '0')"
