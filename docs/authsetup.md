@@ -358,6 +358,10 @@ These environment variables are divided into two sections:
     * `ROLE_ARKIME_HUNT_ACCESS` - Maps to a custom Arkime role with access to [Hunt](arkime.md#ArkimeHunt) (packet search) in Viewer
     * `ROLE_ARKIME_WISE_READ_ACCESS` - Maps to Arkime's built-in `wiseUser` role
     * `ROLE_ARKIME_WISE_READ_WRITE_ACCESS` - Maps to Arkime's built-in `wiseAdmin` role
+    * `ROLE_CONT3XT_ACCESS` - Access to [Cont3xt](arkime.md#ArkimeCont3xt), with Arkime's built-in `cont3xtUser` role
+    * `ROLE_CONT3XT_ADMIN` - Access to Cont3xt with Arkime's built-in `cont3xtAdmin` role
+    * `ROLE_PARLIAMENT_ACCESS` - Access to [Parliament](arkime.md#ArkimeParliament), with Arkime's built-in `parliamentUser` role
+    * `ROLE_PARLIAMENT_ADMIN` - Access to Parliament with Arkime's built-in `parliamentAdmin` role, which can create and change groups and clusters
     * `ROLE_DASHBOARDS_READ_ACCESS` - Read-only access to [OpenSearch Dashboards](dashboards.md#Dashboards) visualizations, but not all Dashboards apps
     * `ROLE_DASHBOARDS_READ_ALL_APPS_ACCESS` - Read-only access to all OpenSearch Dashboards visualizations and apps
     * `ROLE_DASHBOARDS_READ_WRITE_ACCESS` - Read/write access to OpenSearch Dashboards visualizations, but not all Dashboards apps
@@ -369,6 +373,8 @@ These environment variables are divided into two sections:
     * `ROLE_CAPTURE_SERVICE` - Internal-use role for service account used by Arkime capture on remote [network sensor](live-analysis.md#Hedgehog)
 
 Note that the general access roles are supersets of combinations of the fine-grained roles: e.g., the role named by the `ROLE_READ_ACCESS` variable includes read-only access to Dashboards, Arkime, and NetBox.
+
+Cont3xt and Parliament are the exception: only `ROLE_ADMIN`, `ROLE_ARKIME_ADMIN` and their own `ROLE_CONT3XT_…` or `ROLE_PARLIAMENT_…` roles open them. `ROLE_READ_ACCESS`, `ROLE_READ_WRITE_ACCESS` and the other Arkime roles do not.
 
 With role-based access control enabled, realm roles must exist that correspond to the names defined by these `ROLE_…` environment variables, and users must be [assigned those realm roles](#AuthKeycloakGroupsRoles) in order to use the Malcolm features to which they correspond. Users attempting to access features for which they are authorized will be presented with a ["forbidden"](https://en.wikipedia.org/wiki/HTTP_403) error message.
 
