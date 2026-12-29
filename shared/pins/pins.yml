@@ -154,6 +154,17 @@ binaries:
     repo: krallin/tini
     key: tini_v{version}_linux_{arch}
     asset: tini-{arch}
+  tshark:
+    version_var: TSHARK_VERSION
+    repo: arkime/arkime
+    key: tshark-arkime_{version}-1.debian13_{arch}.deb
+    asset: tshark-arkime_{version}-1.debian13_{arch}.deb
+    report_only: true
+    note: >-
+      Arkime publishes tshark-arkime on its rolling "last-commit7" pre-release, not on a versioned release, so
+      new versions can't be found by tag. Take the newest tshark-arkime_<version>-1.debian13_*.deb from
+      https://github.com/arkime/arkime/releases/tag/last-commit7, update TSHARK_VERSION and add both
+      architectures' digests to shared/pins/binaries.sha256.
   yq:
     version_var: YQ_VERSION
     repo: mikefarah/yq
