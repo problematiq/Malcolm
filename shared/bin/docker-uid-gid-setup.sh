@@ -13,17 +13,54 @@ fi
 
 set -e
 
-# startup_phase <label>: report how long the phase since the previous call took (SECONDS counts from
-#   the start of this script). Phases under STARTUP_TIMING_MIN_SEC (default 2) are only reported
-#   if STARTUP_TIMING=true, so a normal start stays quiet but a slow phase always shows up in the
-#   container's log. (An if, not &&, so a quiet phase never returns non-zero under set -e.)
+# Startup phase timing. startup_phase <label> marks the start of a phase and closes the previous one:
+#   - the closed phase is reported as "<label> took Ns" if it took at least STARTUP_TIMING_MIN_SEC
+#     (default 2) seconds, or always when STARTUP_TIMING=true, so a normal start stays quiet
+#   - while a phase is running, a background watcher reports "still running: <label>" every
+#     STARTUP_TIMING_WARN_SEC (default 30) seconds, so a start that stalls (or is killed) in the
+#     middle of a phase still names the phase in the container's log
+#   startup_phase with no label just closes the last phase. It must be called before exec'ing the
+#   real entrypoint (an exec'd shell keeps its PID, so a watcher left behind would keep reporting).
+#   SECONDS counts from the start of this script. Every path through this returns 0 (set -e).
+STARTUP_PHASE_LABEL=
 STARTUP_PHASE_START=${SECONDS}
+STARTUP_WATCH_PID=
+STARTUP_SCRIPT_NAME="$(basename "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}")"
+
+startup_phase_stop_watch() {
+  if [[ -n "${STARTUP_WATCH_PID}" ]]; then
+    kill "${STARTUP_WATCH_PID}" 2>/dev/null || true
+    wait "${STARTUP_WATCH_PID}" 2>/dev/null || true
+    STARTUP_WATCH_PID=
+  fi
+  return 0
+}
+
 startup_phase() {
   local ELAPSED=$(( SECONDS - STARTUP_PHASE_START ))
-  STARTUP_PHASE_START=${SECONDS}
-  if [[ "${STARTUP_TIMING:-false}" == "true" ]] || (( ELAPSED >= ${STARTUP_TIMING_MIN_SEC:-2} )); then
-    echo "[startup-timing] $(basename "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}"): $1 took ${ELAPSED}s" >&2
+  startup_phase_stop_watch
+  if [[ -n "${STARTUP_PHASE_LABEL}" ]]; then
+    if [[ "${STARTUP_TIMING:-false}" == "true" ]] || (( ELAPSED >= ${STARTUP_TIMING_MIN_SEC:-2} )); then
+      echo "[startup-timing] ${STARTUP_SCRIPT_NAME}: ${STARTUP_PHASE_LABEL} took ${ELAPSED}s" >&2
+    fi
   fi
+  STARTUP_PHASE_LABEL="${1:-}"
+  STARTUP_PHASE_START=${SECONDS}
+  if [[ -n "${STARTUP_PHASE_LABEL}" ]]; then
+    (
+      # stop promptly (including the sleep) when told to, and when the script itself is gone
+      trap 'kill "${SLEEP_PID}" 2>/dev/null; exit 0' TERM
+      WATCH_START=${SECONDS}
+      while :; do
+        sleep "${STARTUP_TIMING_WARN_SEC:-30}" & SLEEP_PID=$!
+        wait "${SLEEP_PID}"
+        kill -0 "$$" 2>/dev/null || exit 0
+        echo "[startup-timing] ${STARTUP_SCRIPT_NAME}: still running: ${STARTUP_PHASE_LABEL} ($(( SECONDS - WATCH_START ))s so far)" >&2
+      done
+    ) &
+    STARTUP_WATCH_PID=$!
+  fi
+  return 0
 }
 
 unset ENTRYPOINT_CMD
@@ -31,6 +68,7 @@ unset ENTRYPOINT_ARGS
 [ "$#" -ge 1 ] && ENTRYPOINT_CMD="$1" && [ "$#" -gt 1 ] && shift 1 && ENTRYPOINT_ARGS=( "$@" )
 
 # modify the UID/GID for the default user/group (for example, 1000 -> 1001)
+startup_phase "usermod/groupmod and CONFIG_MAP_DIR copy"
 usermod --non-unique --uid ${PUID:-${DEFAULT_UID}} ${PUSER}
 groupmod --non-unique --gid ${PGID:-${DEFAULT_GID}} ${PGROUP}
 
@@ -90,8 +128,6 @@ if [[ -n ${CONFIG_MAP_DIR} ]] && command -v rsync >/dev/null 2>&1; then
   done < <(echo "${CONFIG_MAP_DIR}" | tr ';' '\n') # loop over ';' separated CONFIG_MAP_DIR values
 fi # check for CONFIG_MAP_DIR and rsync
 
-startup_phase "usermod/groupmod and CONFIG_MAP_DIR copy"
-
 set +e
 
 # chown_mismatched <path> [uid] [gid]: recursively make <path> owned by uid/gid (defaulting to
@@ -122,6 +158,7 @@ chown_mismatched() {
 
 # if there are semicolon-separated PUSER_CHOWN entries explicitly specified, chown them first
 #   (to PUSER:PGROUP, whose numeric IDs were set by usermod/groupmod above)
+startup_phase "PUSER_CHOWN (${PUSER_CHOWN:-unset})"
 if [[ -n ${PUSER_CHOWN} ]]; then
   CHOWN_UID="$(id -u "${PUSER}" 2>/dev/null)"
   CHOWN_GID="$(id -g "${PUSER}" 2>/dev/null)"
@@ -135,22 +172,19 @@ if [[ -n ${PUSER_CHOWN} ]]; then
     fi
   done
 fi
-startup_phase "PUSER_CHOWN (${PUSER_CHOWN:-unset})"
-
 # change user/group ownership of any other files/directories belonging to the original IDs
 #   -h (POSIX; supported by coreutils and busybox) changes a symlink itself rather than its
 #   target, since find matched the link's ownership, not the target's
 #   The "-exec ... {} +" form hands chown many paths per invocation; "-exec ... {} \;" forks one
 #   chown process per file, which on a volume holding hundreds of thousands of files (Zeek's
 #   logs, extracted files and processed PCAP) takes minutes to hours.
+startup_phase "chown of files owned by the default UID/GID across the whole filesystem (PUID=${PUID:-unset} DEFAULT_UID=${DEFAULT_UID:-unset} PGID=${PGID:-unset} DEFAULT_GID=${DEFAULT_GID:-unset})"
 if [[ -n ${PUID} ]] && [[ "${PUID}" != "${DEFAULT_UID}" ]]; then
   find / -path /sys -prune -o -path /proc -prune -o -user ${DEFAULT_UID} -exec chown -h -f ${PUID} {} + 2>/dev/null
 fi
 if [[ -n ${PGID} ]] && [[ "${PGID}" != "${DEFAULT_GID}" ]]; then
   find / -path /sys -prune -o -path /proc -prune -o -group ${DEFAULT_GID} -exec chown -h -f :${PGID} {} + 2>/dev/null
 fi
-startup_phase "chown of files owned by the original UID/GID (find /)"
-
 # If there are subdirectories that need to be created that are explicitly specified, make them here. format of $PUSER_MKDIR is:
 #   required_path:subdirectory_to_mkdir,subdirectory_to_mkdir,subdirectory_to_mkdir
 # Multiple entries can be separated by semicolon
@@ -159,6 +193,7 @@ startup_phase "chown of files owned by the original UID/GID (find /)"
 # e.g.,
 #   For the entry: /data/zeek-logs:current,upload,extract_files/quarantined,extract_files/preserved
 #   If /data/zeek-logs exists, will mkdir -p /data/zeek-logs /data/zeek-logs/upload /data/zeek-logs/extract_files/quarantined /data/zeek-logs/extract_files/preserved
+startup_phase "PUSER_MKDIR (${PUSER_MKDIR:-unset})"
 if [[ -n ${PUSER_MKDIR} ]]; then
   declare -A MKDIR_CHOWNED
   IFS=';' read -ra ENTITIES <<< "${PUSER_MKDIR}"
@@ -183,8 +218,6 @@ if [[ -n ${PUSER_MKDIR} ]]; then
     fi
   done
 fi
-startup_phase "PUSER_MKDIR (${PUSER_MKDIR:-unset})"
-
 # If there are files that need to be copied that are explicitly specified, copy them here. format of $PUSER_COPY is:
 #   source_path:destination_path
 # Multiple entries can be separated by semicolon.
@@ -194,6 +227,7 @@ startup_phase "PUSER_MKDIR (${PUSER_MKDIR:-unset})"
 #   For the entry: /source/file.conf:/dest/file.conf;/source/dir:/dest/dir
 #   Will copy /source/file.conf to /dest/file.conf and /source/dir to /dest/dir
 #   and chown both to PUID:PGID
+startup_phase "PUSER_COPY (${PUSER_COPY:-unset})"
 if [[ -n ${PUSER_COPY} ]]; then
   IFS=';' read -ra ENTITIES <<< "${PUSER_COPY}"
   for ENTITY in "${ENTITIES[@]}"; do
@@ -208,9 +242,8 @@ if [[ -n ${PUSER_COPY} ]]; then
     fi
   done
 fi
-startup_phase "PUSER_COPY (${PUSER_COPY:-unset})"
-
 # if there is a trusted CA file or directory specified and openssl is available, handle it
+startup_phase "PUSER_CA_TRUST (${PUSER_CA_TRUST:-unset})"
 if [[ -n ${PUSER_CA_TRUST} ]] && command -v openssl >/dev/null 2>&1; then
   declare -a CA_FILES
   if [[ -d "${PUSER_CA_TRUST}" ]]; then
@@ -264,7 +297,7 @@ if [[ -n ${PUSER_CA_TRUST} ]] && command -v openssl >/dev/null 2>&1; then
   command -v update-ca-certificates >/dev/null 2>&1 && update-ca-certificates >/dev/null 2>&1
   command -v update-ca-trust >/dev/null 2>&1 && update-ca-trust extract >/dev/null 2>&1
 fi
-startup_phase "PUSER_CA_TRUST"
+startup_phase  # closes the last phase (and stops its watcher) before the entrypoint is exec'd
 
 # determine if we are now dropping privileges to exec ENTRYPOINT_CMD
 if [[ "$PUSER_PRIV_DROP" == "true" ]]; then
