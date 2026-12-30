@@ -13,7 +13,16 @@ function UsageGigabytesPwd {
 # recursion depth (1 = not recursive)
 DEPTH=1
 
-# THRESHOLD_PCT and MAXSIZE_GB define pruning triggers; either or both may trigger pruning.
+# the files considered for pruning: regular files, excluding Zeek's live capture spool
+function FindPrunableFiles {
+  find . -xdev -mindepth 1 -maxdepth $DEPTH -ignore_readdir_race -type f \( ! -path '*/spool/*' -o -path '*/spool/tmp*' \) "$@" 2>/dev/null
+}
+
+function FileCountPwd {
+  FindPrunableFiles -printf '.' | wc -c
+}
+
+# THRESHOLD_PCT, MAXSIZE_GB and MAXFILES define pruning triggers; any of them may trigger pruning.
 #   A value of 0 means that trigger is unused
 #   If either trigger condition matches, the script will prune until disk usage drops **below** the thresholds
 
@@ -22,15 +31,20 @@ THRESHOLD_PCT=0
 # MAXSIZE_GB is an integer representing gigabytes ("prune when path contents >= MAXSIZE_GB"), although
 #   it can be specified as a human-readable data size (e.g., 10G) if humanfriendly is available
 MAXSIZE_GB=0
+# MAXFILES is an integer ("prune when the path holds more than MAXFILES files"), pruning the
+#   oldest files until no more than MAXFILES remain. Many small files make startup ownership
+#   checks and backups slow long before they use much space.
+MAXFILES=0
 
 # if specified, this script will check and prune every $INTERVAL seconds
 INTERVAL=0 # defaults to "run once then exit"
 
 VERBOSE=0 # defaults to "not verbose"
-while getopts i:m:p:rt:v opts; do
+while getopts i:m:n:p:rt:v opts; do
    case ${opts} in
       i) INTERVAL=${OPTARG} ;;
       m) MAXSIZE_GB=${OPTARG} ;;
+      n) MAXFILES=${OPTARG} ;;
       p) PRUNE_PATH=${OPTARG} ;;
       r) DEPTH=999 ;;
       t) THRESHOLD_PCT="${OPTARG//%}" ;;
@@ -58,11 +72,13 @@ if [[ ! "$MAXSIZE_GB" =~ $INT_RE ]] && command -v humanfriendly >/dev/null 2>&1;
   fi
 fi
 
-if ( [[ -z "$THRESHOLD_PCT" ]] || [[ ! "$THRESHOLD_PCT" =~ $INT_RE ]] || ! (( "$THRESHOLD_PCT" >= 1 && "$THRESHOLD_PCT" <= 100)) ) &&
-   ( [[ -z "$MAXSIZE_GB" ]] || [[ ! "$MAXSIZE_GB" =~ $INT_RE ]] || ! (( "$MAXSIZE_GB" >= 1 )) ); then
-  echo "No prune trigger specified (threshold -t or maxsize -m); running in no-op mode." >&2
-  THRESHOLD_PCT=0
-  MAXSIZE_GB=0
+# each trigger that isn't a valid, positive value is unused
+( [[ -z "$THRESHOLD_PCT" ]] || [[ ! "$THRESHOLD_PCT" =~ $INT_RE ]] || ! (( "$THRESHOLD_PCT" >= 1 && "$THRESHOLD_PCT" <= 100)) ) && THRESHOLD_PCT=0
+( [[ -z "$MAXSIZE_GB" ]] || [[ ! "$MAXSIZE_GB" =~ $INT_RE ]] || ! (( "$MAXSIZE_GB" >= 1 )) ) && MAXSIZE_GB=0
+( [[ -z "$MAXFILES" ]] || [[ ! "$MAXFILES" =~ $INT_RE ]] || ! (( 10#$MAXFILES >= 1 )) ) && MAXFILES=0
+MAXFILES=$((10#$MAXFILES))
+if (( THRESHOLD_PCT == 0 )) && (( MAXSIZE_GB == 0 )) && (( MAXFILES == 0 )); then
+  echo "No prune trigger specified (threshold -t, maxsize -m or maxfiles -n); running in no-op mode." >&2
 fi
 
 while true ; do
@@ -72,19 +88,24 @@ while true ; do
     USAGE_PCT=$(UsagePercentagePwd)
     USAGE_GB=$(UsageGigabytesPwd)
   fi
+  FILE_COUNT=0
+  (( MAXFILES > 0 )) && FILE_COUNT=$(FileCountPwd)
 
-  if ( (( $THRESHOLD_PCT > 0 )) && (( $USAGE_PCT >= $THRESHOLD_PCT )) ) || ( (( $MAXSIZE_GB > 0 )) && (( $USAGE_GB >= $MAXSIZE_GB )) ); then
+  if ( (( $THRESHOLD_PCT > 0 )) && (( $USAGE_PCT >= $THRESHOLD_PCT )) ) || ( (( $MAXSIZE_GB > 0 )) && (( $USAGE_GB >= $MAXSIZE_GB )) ) || ( (( MAXFILES > 0 )) && (( FILE_COUNT > MAXFILES )) ); then
 
     # we have exceeded the threshold, see if there is something to prune
-    [[ "$VERBOSE" == "1" ]] && echo "\"$PRUNE_PATH\" is at $USAGE_PCT% of capacity ($USAGE_GB GB), pruning..." >&2
+    [[ "$VERBOSE" == "1" ]] && echo "\"$PRUNE_PATH\" is at $USAGE_PCT% of capacity ($USAGE_GB GB, $FILE_COUNT files), pruning..." >&2
 
     # read files by modification time, oldest first, deleting until we've dropped below the threshold
     DELETED_FILES=0
     DELETED_BYTES=0
     while IFS='' read -r -d ' ' FILE_TIME && IFS='' read -r -d ' ' FILE_SIZE && IFS='' read -r -d '' FILE_TO_DELETE; do
 
-      FILE_SIZE_HUMAN=$(numfmt --to=iec-i --suffix=B $FILE_SIZE)
-      FILE_TIME_HUMAN=$(date -u -d @$FILE_TIME)
+      # only format these for verbose output, as forking two processes per file adds up
+      if [[ "$VERBOSE" == "1" ]]; then
+        FILE_SIZE_HUMAN=$(numfmt --to=iec-i --suffix=B $FILE_SIZE)
+        FILE_TIME_HUMAN=$(date -u -d @$FILE_TIME)
+      fi
 
       if [[ -f "$FILE_TO_DELETE" ]]; then
         if rm -f "$FILE_TO_DELETE" ; then
@@ -92,6 +113,10 @@ while true ; do
           DELETED_BYTES=$((DELETED_BYTES+FILE_SIZE))
 
           [[ "$VERBOSE" == "1" ]] && echo "Pruned \"$FILE_TO_DELETE\" ($FILE_SIZE_HUMAN, $FILE_TIME_HUMAN)" >&2
+
+          # still over the file count limit: keep deleting without the (more expensive) usage checks
+          FILE_COUNT=$((FILE_COUNT-1))
+          (( MAXFILES > 0 )) && (( FILE_COUNT > MAXFILES )) && continue
 
           # re-check disk capacity
           USAGE_PCT=$(UsagePercentagePwd)
@@ -121,7 +146,7 @@ while true ; do
         fi # file was rm'ed
       fi # file exists
                                                                                                # exclude files in our Zeek live capture directory
-    done < <(find . -xdev -mindepth 1 -maxdepth $DEPTH -ignore_readdir_race -type f \( ! -path '*/spool/*' -o -path '*/spool/tmp*' \) -printf '%T@ %s %p\0' 2>/dev/null | sort -zn 2>/dev/null)
+    done < <(FindPrunableFiles -printf '%T@ %s %p\0' | sort -zn 2>/dev/null)
 
     if (( $DELETED_FILES > 0 )) ; then
       echo "Pruned $DELETED_FILES files ($(numfmt --to=iec-i --suffix=B $DELETED_BYTES)) in \"$PRUNE_PATH\""

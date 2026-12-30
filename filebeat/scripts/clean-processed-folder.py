@@ -39,12 +39,33 @@ filescan_dir = os.path.join(os.getenv('FILEBEAT_FILESCAN_LOG_PATH', "/filescan/"
 # We're only able to do this pruning because we're forwarding the logs along to Logstash
 #   so they're not needed here anymore. If we're *not* forwarding, we can't delete them
 #   based on age like that.
+
+
+def _env_count(name: str) -> int:
+    """A non-negative integer from the environment; 0 (unused) if it's missing or invalid."""
+    try:
+        return max(0, int(os.getenv(name, "0") or "0"))
+    except ValueError:
+        return 0
+
+
 if (os.getenv('MALCOLM_PROFILE') == 'hedgehog') and not os.getenv('LOGSTASH_HOST'):
     clean_log_seconds = 0
     clean_zip_seconds = 0
+    max_zeek_files = 0
+    max_suricata_files = 0
 else:
     clean_log_seconds = int(os.getenv('LOG_CLEANUP_MINUTES', "30")) * 60
     clean_zip_seconds = int(os.getenv('ZIP_CLEANUP_MINUTES', "120")) * 60
+    # Limits on the number of files kept regardless of age (0 = no limit). Once a directory holds
+    #   more, the oldest files that filebeat is done with are removed until it's back at the limit.
+    #   Large file counts make container startup ownership checks slow.
+    max_zeek_files = _env_count('LOG_CLEANUP_MAX_ZEEK_FILES')
+    max_suricata_files = _env_count('LOG_CLEANUP_MAX_SURICATA_FILES')
+
+# The file count limits never remove a file modified more recently than this, so filebeat has
+#   time to start reading a new file (after which its registry entry protects it).
+count_cleanup_min_age_seconds = 300
 
 now_time = time.time()
 
@@ -103,31 +124,40 @@ def check_file(
     fb_files: List[Tuple[int, int]],
     check_logs: bool = True,
     check_archives: bool = True,
-) -> None:
-    """Check if a file can be deleted based on age, type, and registry usage."""
+    over_count_limit: bool = False,
+) -> bool:
+    """Check if a file can be deleted based on age, type, and registry usage, and delete it if so.
+
+    With over_count_limit the file is being removed to bring a directory back under its file
+    count limit, so it's removed regardless of LOG_CLEANUP_MINUTES/ZIP_CLEANUP_MINUTES (but only
+    if it's older than count_cleanup_min_age_seconds). Returns True if the file was removed.
+    """
     try:
         # first check to see if it's in the filebeat registry
         file_stat = os.stat(filename)
         if (file_stat.st_dev, file_stat.st_ino) in fb_files:
             # It's still in the filebeat registry.
-            return
+            return False
 
         log_time = os.path.getmtime(filename)
         last_use_time = now_time - log_time
-        if last_use_time < min(clean_log_seconds, clean_zip_seconds):
+        if over_count_limit:
+            if last_use_time < count_cleanup_min_age_seconds:
+                return False
+        elif last_use_time < min(clean_log_seconds, clean_zip_seconds):
             # Too new to remove regardless of type.
-            return
+            return False
 
         # now see if the file is in use by any other process in the system
         fuser_proc = subprocess.run(["fuser", "-s", filename], stdout=DEVNULL, stderr=DEVNULL)
         if fuser_proc.returncode == 0:
             # The file is in use by another process.
-            return
+            return False
 
         # get the file type (treat zero-length files as log files)
         clean_seconds = 0
-        do_log_check = check_logs and clean_log_seconds > 0
-        do_archive_check = check_archives and clean_zip_seconds > 0
+        do_log_check = check_logs and (over_count_limit or clean_log_seconds > 0)
+        do_archive_check = check_archives and (over_count_limit or clean_zip_seconds > 0)
         file_mime_type = magic.from_file(filename, mime=True)
         file_type = None
         if do_log_check and ((file_stat.st_size == 0) or (file_mime_type in _LOG_MIME_TYPES)):
@@ -145,7 +175,15 @@ def check_file(
             else:
                 # not a file we're going to be messing with
                 logging.debug(f"Ignoring {filename} of type {file_type} ({file_mime_type})")
-                return
+                return False
+
+        if over_count_limit:
+            # this is a closed file of a type we clean up, and its directory has too many files
+            silent_remove(filename)
+            logging.debug(
+                f'Removed file "{filename}" over the file count limit ({file_type or file_mime_type}, used {last_use_time:.0f} seconds ago)'
+            )
+            return not os.path.lexists(filename)
 
         if (clean_seconds > 0) and (last_use_time >= clean_seconds):
             # this is a closed file that is old, so delete it
@@ -153,6 +191,7 @@ def check_file(
             logging.info(
                 f'Removed old file "{filename}" ({file_type or file_mime_type}, used {last_use_time:.0f} seconds ago)'
             )
+            return True
 
     except FileNotFoundError:
         # file's already gone, oh well
@@ -160,6 +199,8 @@ def check_file(
 
     except Exception as e:
         logging.error(f"{type(e).__name__} for '{filename}': {e}")
+
+    return False
 
 
 def list_files_in_dir(base_dir: str, sort_by_age: bool = False) -> List[str]:
@@ -217,6 +258,49 @@ def process_files(
         logging.debug(f"Checked {len(files)} {label} files.")
 
 
+def _mtime_or_zero(filename: str) -> float:
+    try:
+        return os.path.getmtime(filename)
+    except OSError:
+        return 0.0
+
+
+def enforce_max_files(
+    groups: List[Tuple[str, bool, bool]],
+    max_files: int,
+    fb_files: List[Tuple[int, int]],
+    label: str = "",
+) -> None:
+    """Remove the oldest files until the directories in groups together hold no more than max_files.
+
+    groups is a list of (directory, check_logs, check_archives). Every file counts toward the
+    limit, but only files check_file() may remove (closed, not in the filebeat registry, of a type
+    cleaned up in that directory, and older than count_cleanup_min_age_seconds) are removed.
+    """
+    if max_files <= 0:
+        return
+    candidates = []
+    for directory, check_logs, check_archives in groups:
+        for filename in list_files_in_dir(directory):
+            candidates.append((_mtime_or_zero(filename), filename, check_logs, check_archives))
+    excess = len(candidates) - max_files
+    if excess <= 0:
+        logging.debug(f"{len(candidates)} {label} files, within the limit of {max_files}.")
+        return
+    candidates.sort()
+    removed = 0
+    for _, filename, check_logs, check_archives in candidates:
+        if removed >= excess:
+            break
+        if check_file(filename, fb_files, check_logs=check_logs, check_archives=check_archives, over_count_limit=True):
+            removed += 1
+    message = f"Removed {removed} of the oldest {label} files to stay within the limit of {max_files} ({len(candidates) - removed} remain)"
+    if removed < excess:
+        logging.warning(f"{message}; the rest are still in use, too new, or not log files")
+    else:
+        logging.info(message)
+
+
 def cleanup_dead_symlinks(directory: str) -> None:
     """Remove dead symlinks within a directory."""
     if not os.path.isdir(directory):
@@ -253,7 +337,14 @@ def cleanup_empty_dirs(base_dirs: List[str], clean_dir_seconds: int) -> None:
 
 def prune_files() -> None:
     """Main cleanup logic: prune Zeek and Suricata logs, remove old dirs and symlinks."""
-    if (clean_log_seconds <= 0) and (clean_zip_seconds <= 0):
+    age_cleanup = (clean_log_seconds > 0) or (clean_zip_seconds > 0)
+    if not age_cleanup:
+        if (max_zeek_files > 0) or (max_suricata_files > 0):
+            fb_files = load_filebeat_registries(filebeat_registry_filenames)
+            enforce_max_files(
+                [(zeek_processed_dir, True, True), (zeek_live_dir, False, True)], max_zeek_files, fb_files, "Zeek"
+            )
+            enforce_max_files([(suricata_dir, True, False)], max_suricata_files, fb_files, "Suricata")
         return
 
     fb_files = load_filebeat_registries(filebeat_registry_filenames)
@@ -276,6 +367,10 @@ def prune_files() -> None:
     suricata_files = list_files_in_dir(suricata_dir)
     logging.debug(f"Found {len(suricata_files)} Suricata files to consider.")
     process_files(suricata_files, fb_files, check_logs=True, check_archives=False, label="Suricata")
+
+    # then, if there are still more files than the limits allow, remove the oldest regardless of age
+    enforce_max_files([(zeek_processed_dir, True, True), (zeek_live_dir, False, True)], max_zeek_files, fb_files, "Zeek")
+    enforce_max_files([(suricata_dir, True, False)], max_suricata_files, fb_files, "Suricata")
 
     # check the filescan logs
     filescan_files = list_files_in_dir(filescan_dir, sort_by_age=True)

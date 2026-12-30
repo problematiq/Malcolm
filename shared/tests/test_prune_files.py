@@ -111,3 +111,58 @@ class PruneFilesTest(unittest.TestCase):
         result = self.run_prune(directory, "-m", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(capture.exists())
+
+    def test_file_count_pruning_removes_oldest_down_to_the_limit(self):
+        directory, files = self.make_dir("extracted", [10] * 5)
+        result = self.run_prune(directory, "-n", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([f.exists() for f in files], [False, False, False, True, True], result.stderr)
+        self.assertIn("Pruned 3 files", result.stdout)
+
+    def test_file_count_at_the_limit_prunes_nothing(self):
+        directory, files = self.make_dir("extracted", [10] * 3)
+        result = self.run_prune(directory, "-n", "3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(all(f.exists() for f in files), result.stderr)
+
+    def test_file_count_is_recursive_and_ignores_the_spool(self):
+        directory, files = self.make_dir("extracted", [10] * 3)
+        sub = directory / "quarantine"
+        sub.mkdir()
+        nested = sub / "nested.bin"
+        nested.write_bytes(b"x")
+        spool = directory / "spool"
+        spool.mkdir()
+        spooled = [spool / f"live{i}.bin" for i in range(5)]
+        for path in spooled:
+            path.write_bytes(b"x")
+            os.utime(path, (time.time() - 7200, time.time() - 7200))
+        # 4 files count (3 + nested); the 5 older spool files neither count nor get pruned
+        result = self.run_prune(directory, "-n", "2", "-r")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(all(p.exists() for p in spooled), result.stderr)
+        self.assertEqual([f.exists() for f in files], [False, False, True], result.stderr)
+        self.assertTrue(nested.exists(), result.stderr)
+
+    def test_invalid_file_count_is_a_no_op(self):
+        directory, files = self.make_dir("extracted", [10] * 3)
+        for value in ("0", "abc", "-1", ""):
+            result = self.run_prune(directory, "-n", value)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("no-op", result.stderr)
+            self.assertTrue(all(f.exists() for f in files), value)
+
+    def test_size_still_triggers_alongside_file_count(self):
+        directory, (oldest, middle, newest) = self.make_dir("capture", [GB, int(0.2 * GB), int(0.4 * GB)])
+        result = self.run_prune(directory, "-m", "1", "-n", "100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(oldest.exists(), result.stderr)
+        self.assertFalse(middle.exists(), result.stderr)
+        self.assertTrue(newest.exists(), result.stderr)
+
+    def test_file_count_pruning_continues_past_size_limit(self):
+        # under the size limit but over the count: prune by count only
+        directory, files = self.make_dir("capture", [10] * 4)
+        result = self.run_prune(directory, "-m", "1", "-n", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([f.exists() for f in files], [False, False, False, True], result.stderr)
